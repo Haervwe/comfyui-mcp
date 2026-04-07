@@ -1,0 +1,15 @@
+services:
+  comfyui-mcp:
+    build: .
+    container_name: comfyui-mcp
+    ports:
+      - "${PORT:-4206}:4206"
+    volumes:
+      - ./data:/app/data
+    env_file:
+      - .env
+    environment:
+      - COMFYUI_URL=${COMFYUI_URL:-http://host.docker.internal:8188}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped

@@ -1,0 +1,18 @@
+[project]
+name = "comfyui-mcp"
+version = "0.1.0"
+description = "Dynamic MCP server for ComfyUI workflows with web-based tool management"
+requires-python = ">=3.11"
+dependencies = [
+    "fastmcp>=2.0",
+    "fastapi>=0.115",
+    "aiohttp>=3.9",
+    "pydantic>=2.0",
+    "uvicorn>=0.30",
+]
+
+[project.scripts]
+comfyui-mcp = "comfyui_mcp.server:main"
+
+[dependency-groups]
+dev = []
