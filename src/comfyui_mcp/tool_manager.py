@@ -10,6 +10,8 @@ import random
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+import base64
+import aiohttp
 
 from fastmcp import FastMCP
 from fastmcp.tools import Tool
@@ -201,23 +203,42 @@ class ToolManager:
         tool_def = defn
 
         # Build parameter list for the function signature
-        params = []
+        
+        # Group mappings by name to support dynamic lists (same parameter mapped to multiple nodes)
+        grouped_mappings: dict[str, list[ParameterMapping]] = {}
         for p in tool_def.parameters:
-            py_type = _param_type_to_python(p.type)
-            if p.required:
+            grouped_mappings.setdefault(p.name, []).append(p)
+
+        params = []
+        annotations: dict[str, Any] = {}
+        
+        for name, mappings in grouped_mappings.items():
+            first = mappings[0]
+            py_type = _param_type_to_python(first.type)
+            is_list = len(mappings) > 1
+            
+            if is_list:
+                py_type = list[py_type]  # type: ignore
+                
+            # If ANY mapping in the group is required, the whole parameter is required
+            is_required = any(m.required for m in mappings)
+            default_val = None if is_required else (first.default if not is_list else [])
+
+            if is_required:
                 param = inspect.Parameter(
-                    p.name,
+                    name,
                     inspect.Parameter.POSITIONAL_OR_KEYWORD,
                     annotation=py_type,
                 )
             else:
                 param = inspect.Parameter(
-                    p.name,
+                    name,
                     inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                    default=p.default,
+                    default=default_val,
                     annotation=py_type,
                 )
             params.append(param)
+            annotations[name] = py_type
 
         # The actual execution logic
         async def _execute(**kwargs: Any) -> Any:
@@ -231,10 +252,6 @@ class ToolManager:
         _execute.__doc__ = defn.description
 
         # Add parameter descriptions as annotations for FastMCP
-        annotations: dict[str, Any] = {}
-        for p in tool_def.parameters:
-            annotations[p.name] = _param_type_to_python(p.type)
-        annotations["return"] = Any
         _execute.__annotations__ = annotations
 
         return _execute
@@ -262,26 +279,140 @@ async def _run_comfyui_workflow(
     workflow = json.loads(json.dumps(tool_def.workflow))
 
     # Inject parameters into node inputs
-    for mapping in tool_def.parameters:
-        value = params.get(mapping.name)
-        if value is None:
-            if mapping.required:
-                raise ValueError(f"Missing required parameter: {mapping.name}")
-            value = mapping.default
+    nodes_to_delete = set()
+    
+    # Re-group by name
+    grouped_mappings: dict[str, list[ParameterMapping]] = {}
+    for p in tool_def.parameters:
+        grouped_mappings.setdefault(p.name, []).append(p)
+        
+    for name, mappings in grouped_mappings.items():
+        value = params.get(name)
+        is_list = len(mappings) > 1
+
+        if is_list:
             if value is None:
+                value = []
+            elif not isinstance(value, list):
+                value = [value]
+                
+            for idx, mapping in enumerate(mappings):
+                item_val = value[idx] if idx < len(value) else None
+                
+                if item_val is None:
+                    item_val = mapping.default
+
+                if item_val is None:
+                    if mapping.type == ParameterType.IMAGE and not mapping.required:
+                        nodes_to_delete.add(mapping.node_id)
+                    continue
+
+                if item_val == "":
+                    if mapping.type == ParameterType.IMAGE:
+                        if mapping.required:
+                            raise ValueError(f"Required parameter '{name}' at index {idx} cannot be an empty string")
+                        nodes_to_delete.add(mapping.node_id)
+                        continue
+
+                item_val = _coerce_value(item_val, mapping.type)
+                
+                # Auto-detect URLs/Base64 for common image node endpoints in case UI mapping type was left as String
+                is_image_param = mapping.type == ParameterType.IMAGE or (
+                    isinstance(item_val, str) and 
+                    (item_val.startswith("http://") or item_val.startswith("https://") or item_val.startswith("data:image")) and
+                    any(key in mapping.input_name.lower() for key in ["image", "mask", "img"])
+                )
+                
+                if is_image_param:
+                    item_val = await _process_image_input(client, item_val)
+                
+                node = workflow.get(mapping.node_id)
+                if node is None:
+                    logger.warning(
+                        "Node '%s' not found in workflow (parameter: %s). "
+                        "It may have been removed. Skipping.",
+                        mapping.node_id, name
+                    )
+                    continue
+                    
+                existing_val = node.setdefault("inputs", {}).get(mapping.input_name)
+                if isinstance(existing_val, list):
+                    logger.warning(
+                        "Input '%s' for node '%s' is now a link. "
+                        "Ignoring tool parameter '%s'.",
+                        mapping.input_name, mapping.node_id, name
+                    )
+                    continue
+                    
+                node["inputs"][mapping.input_name] = item_val
+        else:
+            mapping = mappings[0]
+            if value is None:
+                if mapping.required:
+                    raise ValueError(f"Missing required parameter: {name}")
+                value = mapping.default
+
+            if value is None:
+                if mapping.type == ParameterType.IMAGE and not mapping.required:
+                    nodes_to_delete.add(mapping.node_id)
+                continue
+                
+            if value == "":
+                if mapping.type == ParameterType.IMAGE:
+                    if mapping.required:
+                        raise ValueError(f"Required parameter '{name}' cannot be an empty string")
+                    nodes_to_delete.add(mapping.node_id)
+                    continue
+
+            # Type coercion
+            value = _coerce_value(value, mapping.type)
+            
+            is_image_param = mapping.type == ParameterType.IMAGE or (
+                isinstance(value, str) and 
+                (value.startswith("http://") or value.startswith("https://") or value.startswith("data:image")) and
+                any(key in mapping.input_name.lower() for key in ["image", "mask", "img"])
+            )
+            
+            if is_image_param:
+                value = await _process_image_input(client, value)
+
+            # Set the value in the workflow
+            node = workflow.get(mapping.node_id)
+            if node is None:
+                logger.warning(
+                    "Node '%s' not found in workflow (parameter: %s). "
+                    "It may have been removed. Skipping.",
+                    mapping.node_id, name
+                )
                 continue
 
-        # Type coercion
-        value = _coerce_value(value, mapping.type)
+            # Check if the intended input is now a link (meaning the user edited the workflow
+            # to connect this input from another node's output instead of being a primitive value).
+            existing_val = node.setdefault("inputs", {}).get(mapping.input_name)
+            if isinstance(existing_val, list):
+                logger.warning(
+                    "Input '%s' for node '%s' is now a link. "
+                    "Ignoring tool parameter '%s'.",
+                    mapping.input_name, mapping.node_id, name
+                )
+                continue
 
-        # Set the value in the workflow
-        node = workflow.get(mapping.node_id)
-        if node is None:
-            raise ValueError(
-                f"Node '{mapping.node_id}' not found in workflow "
-                f"(parameter: {mapping.name})"
-            )
-        node.setdefault("inputs", {})[mapping.input_name] = value
+            node["inputs"][mapping.input_name] = value
+
+    # Process node deletions and remove any references to them from other nodes' inputs
+    for nid in nodes_to_delete:
+        if nid in workflow:
+            del workflow[nid]
+            
+    if nodes_to_delete:
+        for node in workflow.values():
+            inputs = node.get("inputs", {})
+            keys_to_remove = []
+            for k, v in inputs.items():
+                if isinstance(v, list) and len(v) == 2 and str(v[0]) in nodes_to_delete:
+                    keys_to_remove.append(k)
+            for k in keys_to_remove:
+                del inputs[k]
 
     # Randomize explicitly marked fields (e.g. seeds)
     _apply_randomized_fields(workflow, tool_def.randomized_fields)
@@ -358,6 +489,46 @@ def _coerce_value(value: Any, ptype: ParameterType) -> Any:
             return value.lower() in ("true", "1", "yes")
         return bool(value)
     return str(value)
+
+
+async def _process_image_input(client: ComfyUIClient, item_val: Any) -> str:
+    """Download or parse base64 image data and upload to ComfyUI, returning internal filename."""
+    if not isinstance(item_val, str):
+        return item_val
+        
+    val_str = item_val.strip()
+    if not val_str:
+        return item_val
+        
+    image_data = None
+    
+    if val_str.startswith("http://") or val_str.startswith("https://"):
+        async with aiohttp.ClientSession() as session:
+            async with session.get(val_str) as resp:
+                if resp.status == 200:
+                    image_data = await resp.read()
+                else:
+                    raise RuntimeError(f"Failed to download image URL {val_str}: {resp.status}")
+    elif val_str.startswith("data:image"):
+        try:
+            _, b64_data = val_str.split(",", 1)
+            image_data = base64.b64decode(b64_data)
+        except Exception:
+            pass
+    else:
+        try:
+            image_data = base64.b64decode(val_str)
+        except Exception:
+            pass
+            
+    if image_data:
+        from hashlib import md5
+        h = md5(image_data).hexdigest()[:8]
+        filename = f"mcp_temp_{h}.png"
+        await client.upload_image(image_data, filename)
+        return filename
+        
+    return item_val
 
 
 def _make_content_object(

@@ -126,7 +126,8 @@ class ComfyUIClient:
                                 await progress_callback(current, total)
 
                             elif (
-                                msg_type == "executed"
+                                msg_type == "executing"
+                                and data.get("node") is None
                                 and data.get("prompt_id") == prompt_id
                             ):
                                 return await self._fetch_history(prompt_id)
@@ -235,6 +236,21 @@ class ComfyUIClient:
                         )
 
         return output_files
+
+    # ── File Upload ──────────────────────────────────────────────────────
+    
+    async def upload_image(self, image_data: bytes, filename: str) -> dict[str, Any]:
+        """Upload an image to ComfyUI's input directory (overwrite enabled)."""
+        data = aiohttp.FormData()
+        data.add_field('image', image_data, filename=filename, content_type='image/png')
+        data.add_field('overwrite', 'true')
+        
+        async with aiohttp.ClientSession(headers=self._headers) as session:
+            async with session.post(f"{self.base_url}/upload/image", data=data) as resp:
+                if resp.status != 200:
+                    text = await resp.text()
+                    raise RuntimeError(f"Failed to upload image: {resp.status} {text}")
+                return await resp.json()
 
     # ── File download ────────────────────────────────────────────────────
 
