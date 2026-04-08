@@ -15,6 +15,7 @@ build/
 # Tool definitions (user data)
 data/*.json
 data/*.db
+
 # IDE
 .idea/
 .vscode/
