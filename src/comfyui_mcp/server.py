@@ -22,6 +22,9 @@ logger = logging.getLogger(__name__)
 
 _config = ServerConfig(
     comfyui_url=os.environ.get("COMFYUI_URL", "http://localhost:8188"),
+    comfyui_path=os.environ.get("COMFYUI_PATH"),
+    comfyui_output_dir=os.environ.get("COMFYUI_OUTPUT_DIR"),
+    comfyui_temp_dir=os.environ.get("COMFYUI_TEMP_DIR"),
     comfyui_api_key=os.environ.get("COMFYUI_API_KEY", ""),
     admin_api_key=os.environ.get("ADMIN_API_KEY", ""),
     data_dir=os.environ.get("DATA_DIR", "./data"),
@@ -29,6 +32,14 @@ _config = ServerConfig(
     port=int(os.environ.get("PORT", "4206")),
     max_wait_time=int(os.environ.get("MAX_WAIT_TIME", "600")),
 )
+
+# Apply defaults based on comfyui_path if specific dirs aren't set
+if _config.comfyui_path:
+    c_path = Path(_config.comfyui_path)
+    if not _config.comfyui_output_dir:
+        _config.comfyui_output_dir = str(c_path / "output")
+    if not _config.comfyui_temp_dir:
+        _config.comfyui_temp_dir = str(c_path / "temp")
 
 # ── Core instances ───────────────────────────────────────────────────────
 
@@ -44,6 +55,8 @@ _tool_manager = ToolManager(
     mcp=mcp,
     client=_client,
     data_dir=_config.data_dir,
+    comfyui_output_dir=_config.comfyui_output_dir,
+    comfyui_temp_dir=_config.comfyui_temp_dir,
 )
 
 # ── UI file paths ────────────────────────────────────────────────────────
@@ -218,6 +231,9 @@ async def get_config(request: Request) -> Response:
     return JSONResponse(
         {
             "comfyui_url": _config.comfyui_url,
+            "comfyui_path": _config.comfyui_path,
+            "comfyui_output_dir": _config.comfyui_output_dir,
+            "comfyui_temp_dir": _config.comfyui_temp_dir,
             "data_dir": _config.data_dir,
             "max_wait_time": _config.max_wait_time,
             "auth_required": bool(_config.admin_api_key),

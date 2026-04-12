@@ -36,11 +36,15 @@ class ToolManager:
         mcp: FastMCP,
         client: ComfyUIClient,
         data_dir: str = "./data",
+        comfyui_output_dir: str | None = None,
+        comfyui_temp_dir: str | None = None,
     ):
         self.mcp = mcp
         self.client = client
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.comfyui_output_dir = comfyui_output_dir
+        self.comfyui_temp_dir = comfyui_temp_dir
 
         # Track registered tools: tool_id -> ToolDefinition
         self._definitions: dict[str, ToolDefinition] = {}
@@ -201,6 +205,8 @@ class ToolManager:
         # Capture references in closure
         client = self.client
         tool_def = defn
+        output_dir = self.comfyui_output_dir
+        temp_dir = self.comfyui_temp_dir
 
         # Build parameter list for the function signature
         
@@ -242,7 +248,9 @@ class ToolManager:
 
         # The actual execution logic
         async def _execute(**kwargs: Any) -> Any:
-            return await _run_comfyui_workflow(client, tool_def, kwargs)
+            return await _run_comfyui_workflow(
+                client, tool_def, kwargs, output_dir, temp_dir
+            )
 
         # Create a properly-signatured wrapper
         sig = inspect.Signature(params)
@@ -264,6 +272,8 @@ async def _run_comfyui_workflow(
     client: ComfyUIClient,
     tool_def: ToolDefinition,
     params: dict[str, Any],
+    comfyui_output_dir: str | None = None,
+    comfyui_temp_dir: str | None = None,
 ) -> Any:
     """
     Execute a ComfyUI workflow with the given parameters.
@@ -442,6 +452,19 @@ async def _run_comfyui_workflow(
         if tool_def.output.delivery == OutputDelivery.URL:
             url = client.get_output_url(filename, subfolder)
             results.append(f"[{filename}]({url})")
+        elif tool_def.output.delivery == OutputDelivery.PATH:
+            # Construct absolute path
+            folder_type = file_info.get("type", "output")
+            base_dir = comfyui_output_dir if folder_type == "output" else comfyui_temp_dir
+            
+            if base_dir:
+                # Ensure base_dir is a Path and join components
+                full_path = Path(base_dir) / subfolder / filename
+                results.append(str(full_path.absolute()))
+            else:
+                # Fallback to URL if base directory is not configured
+                url = client.get_output_url(filename, subfolder)
+                results.append(f"[{filename}]({url})")
         else:
             # Binary delivery
             data = await client.download_output(filename, subfolder)

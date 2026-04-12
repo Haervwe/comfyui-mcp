@@ -169,9 +169,14 @@ function renderToolList() {
             file:  '<span class="badge badge-file">📄 File</span>',
         }[t.output?.type || 'image'];
 
-        const deliveryBadge = t.output?.delivery === 'url'
-            ? '<span class="badge badge-url">URL</span>'
-            : '<span class="badge badge-binary">Binary</span>';
+        let deliveryBadge;
+        if (t.output?.delivery === 'url') {
+            deliveryBadge = '<span class="badge badge-url">URL</span>';
+        } else if (t.output?.delivery === 'path') {
+            deliveryBadge = '<span class="badge badge-path">Path</span>';
+        } else {
+            deliveryBadge = '<span class="badge badge-binary">Binary</span>';
+        }
 
         const paramCount = t.parameters?.length || 0;
 
@@ -686,7 +691,7 @@ function populateReview() {
     els.reviewDescription.textContent = els.toolDescription.value;
     const typeLabels = { image: '🖼️ Image', audio: '🎵 Audio', video: '🎬 Video', file: '📄 File' };
     els.reviewOutput.textContent = typeLabels[els.outputType.value] || els.outputType.value;
-    const deliveryLabels = { binary: '📦 Binary (base64)', url: '🔗 URL' };
+    const deliveryLabels = { binary: '📦 Binary (base64 inline)', url: '🔗 URL', path: '📂 Local Path' };
     els.reviewDelivery.textContent = deliveryLabels[els.outputDelivery.value] || els.outputDelivery.value;
     els.reviewNodes.textContent = state.currentWorkflow
         ? Object.keys(state.currentWorkflow).length + ' nodes'
@@ -789,5 +794,21 @@ function debounce(fn, ms) {
 (async function init() {
     checkComfyUIHealth();
     setInterval(checkComfyUIHealth, 30000);
+    
+    // Check if path delivery is available
+    try {
+        const config = await api('GET', '/api/config');
+        const hasPathConfig = !!(config.comfyui_output_dir || config.comfyui_temp_dir);
+        if (!hasPathConfig) {
+            const pathOpt = document.getElementById('opt-delivery-path');
+            if (pathOpt) {
+                pathOpt.disabled = true;
+                pathOpt.textContent += ' (Not configured in server)';
+            }
+        }
+    } catch (e) {
+        console.error('Failed to fetch config for PATH check', e);
+    }
+
     await loadTools();
 })();

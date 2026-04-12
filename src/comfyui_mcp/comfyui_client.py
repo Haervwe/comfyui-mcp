@@ -225,14 +225,20 @@ class ComfyUIClient:
                     if isinstance(file_info, dict):
                         filename = file_info.get("filename")
                         subfolder = str(file_info.get("subfolder", "")).strip("/")
+                        folder_type = file_info.get("type", "output")
                     elif isinstance(file_info, str):
                         filename = file_info
+                        folder_type = "output"
 
                     if filename and any(
                         filename.lower().endswith(ext) for ext in valid_exts
                     ):
                         output_files.append(
-                            {"filename": filename, "subfolder": subfolder}
+                            {
+                                "filename": filename, 
+                                "subfolder": subfolder,
+                                "type": folder_type
+                            }
                         )
 
         return output_files

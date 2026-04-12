@@ -28,6 +28,7 @@ class OutputType(str, Enum):
 class OutputDelivery(str, Enum):
     BINARY = "binary"  # Return base64 inline via FastMCP content types
     URL = "url"  # Return a download URL
+    PATH = "path"  # Return absolute local file path
 
 
 class ParameterMapping(BaseModel):
@@ -105,6 +106,18 @@ class ServerConfig(BaseModel):
     comfyui_url: str = Field(
         default="http://localhost:8188",
         description="ComfyUI HTTP API base URL",
+    )
+    comfyui_path: Optional[str] = Field(
+        default=None,
+        description="Local filesystem path to the ComfyUI root directory",
+    )
+    comfyui_output_dir: Optional[str] = Field(
+        default=None,
+        description="Local filesystem path to ComfyUI's output directory",
+    )
+    comfyui_temp_dir: Optional[str] = Field(
+        default=None,
+        description="Local filesystem path to ComfyUI's temp directory",
     )
     comfyui_api_key: str = Field(
         default="",
